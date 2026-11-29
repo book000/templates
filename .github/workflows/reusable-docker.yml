@@ -75,6 +75,11 @@ jobs:
     runs-on: ${{ inputs.light-runs-on }}
     permissions:
       contents: write # Required for creating tags
+    concurrency:
+      # Serialise version calculation and tag creation per repository for merged runs only.
+      # Other runs get a unique group so they are never queued.
+      group: ${{ inputs.is-merged == true && format('{0}-docker-calc-version', github.repository) || format('{0}-docker-calc-version-{1}-{2}', github.repository, github.run_id, github.run_attempt) }}
+      cancel-in-progress: false
 
     outputs:
       version: ${{ steps.tag-version.outputs.new_version }}
@@ -171,11 +176,24 @@ jobs:
             if (!VERSION || !TAG) throw new Error('Version calculation produced no tag');
             if (IS_MERGED === 'true') {
               const { owner, repo } = context.repo;
+              let existing;
               try {
-                await github.rest.git.getRef({ owner, repo, ref: `tags/${TAG}` });
+                existing = await github.rest.git.getRef({ owner, repo, ref: `tags/${TAG}` });
               } catch (error) {
                 if (error.status !== 404) throw error;
+              }
+              if (!existing) {
                 await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${TAG}`, sha: context.sha });
+              } else {
+                // The tag already exists: it must point at this run's commit (re-run).
+                // Otherwise another run claimed this version first, and reusing it would build and release the wrong commit.
+                let tagSha = existing.data.object.sha;
+                if (existing.data.object.type === 'tag') {
+                  tagSha = (await github.rest.git.getTag({ owner, repo, tag_sha: tagSha })).data.object.sha;
+                }
+                if (tagSha !== context.sha) {
+                  throw new Error(`Tag ${TAG} already exists on ${tagSha}, not on this run's commit ${context.sha}. Another run claimed this version first; re-run this workflow to compute the next version.`);
+                }
               }
             }
             core.setOutput('new_version', VERSION);
