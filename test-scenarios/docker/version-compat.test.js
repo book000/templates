@@ -23,7 +23,13 @@ function scriptFor(id) {
 }
 
 async function execute(id, env, options = {}) {
-  const { eventName = 'pull_request_target', ref = 'refs/heads/main', exists = false } = options
+  const {
+    eventName = 'pull_request_target',
+    ref = 'refs/heads/main',
+    exists = false,
+    existingObject = { type: 'commit', sha: 'b'.repeat(40) },
+    taggedSha = 'b'.repeat(40),
+  } = options
   const saved = { ...process.env }
   Object.assign(process.env, env)
   const outputs = {}
@@ -41,6 +47,11 @@ async function execute(id, env, options = {}) {
         getRef: async (args) => {
           calls.push(['getRef', args])
           if (!exists) throw { status: 404 }
+          return { data: { object: existingObject } }
+        },
+        getTag: async (args) => {
+          calls.push(['getTag', args])
+          return { data: { object: { type: 'commit', sha: taggedSha } } }
         },
         createRef: async (args) => { calls.push(['createRef', args]) },
       },
@@ -91,6 +102,29 @@ async function main() {
   assert.equal(published.calls[1][1].ref, 'refs/tags/v1.2.4')
   const existing = await execute('tag-version', env, { exists: true })
   assert.deepEqual(existing.calls.map(([name]) => name), ['getRef'])
+  assert.deepEqual(existing.outputs, published.outputs)
+  const annotated = await execute('tag-version', env, {
+    exists: true,
+    existingObject: { type: 'tag', sha: 'c'.repeat(40) },
+  })
+  assert.deepEqual(annotated.calls.map(([name]) => name), ['getRef', 'getTag'])
+  assert.equal(annotated.outputs.new_tag, env.TAG)
+  const otherCommit = 'd'.repeat(40)
+  for (const options of [
+    { exists: true, existingObject: { type: 'commit', sha: otherCommit } },
+    {
+      exists: true,
+      existingObject: { type: 'tag', sha: 'c'.repeat(40) },
+      taggedSha: otherCommit,
+    },
+  ]) {
+    await assert.rejects(
+      execute('tag-version', env, options),
+      new Error(
+        `Tag ${env.TAG} already exists on ${otherCommit}, not on this run's commit ${'b'.repeat(40)}. Another run claimed this version first; re-run this workflow to compute the next version.`
+      )
+    )
+  }
   const dryRun = await execute('tag-version', { ...env, IS_MERGED: 'false' })
   assert.deepEqual(dryRun.calls, [])
   console.log('Version compatibility checks passed')
