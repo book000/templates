@@ -17,7 +17,7 @@ jobs:
       # jactionlint natively supports the background/wait-all step keys, so no ignore patterns are needed.
       # Pinning the action by commit SHA also pins the jactionlint version (the release the action was published with).
       - name: Run jactionlint
-        uses: jdx/jactionlint@72c00452809bcca05b8bc12acdcf15dd7a9c1c5e # v2.6.0
+        uses: jdx/jactionlint@1342457921f4894b882889c5beaa42ff39d417e4 # v2.7.0
         with:
           profile: correctness
           # Never run the online checks, so a caller's config file cannot make the job call the GitHub API.
