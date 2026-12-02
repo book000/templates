@@ -36,6 +36,16 @@
       "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver{{/if}}"
     },
     {
+      "description": "Detect the pnpm version that a devcontainer installs with npm so that it is updated together with packageManager and the pnpm image tag",
+      "fileMatch": ["(^|/)devcontainer\\.json$"],
+      "matchStrings": [
+        "npm install (?:-g|--global) pnpm@(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "depNameTemplate": "pnpm",
+      "datasourceTemplate": "npm",
+      "versioningTemplate": "semver"
+    },
+    {
       "fileMatch": [
         "(^|/)\\.github/workflows/[^/]+\\.ya?ml$"
       ],
@@ -67,6 +77,11 @@
       "groupName": "node",
       "versioning": "node",
       "rangeStrategy": "pin"
+    },
+    {
+      "description": "Group the pnpm image tag (FROM ghcr.io/pnpm/pnpm), packageManager in package.json and pnpm in devcontainer.json so that they always have the same version",
+      "matchPackageNames": ["pnpm", "ghcr.io/pnpm/pnpm"],
+      "groupName": "pnpm"
     },
     {
       "groupName": "fastify",
