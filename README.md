@@ -124,6 +124,7 @@ mkdir -p .github/workflows ; wget -O .github/workflows/python-ci.yml https://raw
 |  | `requirements-file` | requirements file path relative to the target directory (skipped if it does not exist) | `string` | `requirements.txt` |
 |  | `disabled-jobs` | Disable jobs (comma separated. compile, ruff, format, test) | `string` | `NULL` |
 |  | `install-apt-packages` | Install apt packages (space separated) | `string` | `` |
+|  | `runs-on` | Runner label for the job (e.g. ubuntu-latest, ubuntu-24.04). Use an older image when testing a Python version that setup-python does not provide for the latest image | `string` | `ubuntu-latest` |
 
 ### shellcheck-ci.yml
 
