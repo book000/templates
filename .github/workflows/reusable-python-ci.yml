@@ -23,13 +23,17 @@ on:
         description: Install apt packages (space separated)
         type: string
         default: ""
+      runs-on:
+        description: Runner label for the job (e.g. ubuntu-latest, ubuntu-24.04). Use an older image when testing a Python version that setup-python does not provide for the latest image
+        type: string
+        default: ubuntu-latest
 
 permissions:
   contents: read
 
 jobs:
   python-ci:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
 
     steps:
       - name: 🛎 Checkout
