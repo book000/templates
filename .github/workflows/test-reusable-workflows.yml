@@ -110,6 +110,14 @@ jobs:
     with:
       directory: test-scenarios/python
 
+  test-python-ci-py39:
+    name: Test reusable-python-ci (Python 3.9, ubuntu-24.04)
+    uses: ./.github/workflows/reusable-python-ci.yml
+    with:
+      directory: test-scenarios/python
+      python-version: "3.9"
+      runs-on: ubuntu-24.04
+
   test-shellcheck-ci:
     name: Test reusable-shellcheck-ci
     uses: ./.github/workflows/reusable-shellcheck-ci.yml
@@ -242,6 +250,7 @@ jobs:
       - test-actionlint
       - test-hadolint
       - test-python-ci
+      - test-python-ci-py39
       - test-shellcheck-ci
       - test-bicep-ci
       - test-add-reviewer
@@ -259,6 +268,7 @@ jobs:
           echo "Actionlint result: ${{ needs.test-actionlint.result }}"
           echo "Hadolint result: ${{ needs.test-hadolint.result }}"
           echo "Python CI result: ${{ needs.test-python-ci.result }}"
+          echo "Python CI (3.9, ubuntu-24.04) result: ${{ needs.test-python-ci-py39.result }}"
           echo "ShellCheck CI result: ${{ needs.test-shellcheck-ci.result }}"
           echo "Bicep CI result: ${{ needs.test-bicep-ci.result }}"
           echo "Add Reviewer result: ${{ needs.test-add-reviewer.result }}"
@@ -274,6 +284,7 @@ jobs:
              [[ "${{ needs.test-actionlint.result }}" != "success" ]] || \
              [[ "${{ needs.test-hadolint.result }}" != "success" ]] || \
              [[ "${{ needs.test-python-ci.result }}" != "success" ]] || \
+             [[ "${{ needs.test-python-ci-py39.result }}" != "success" ]] || \
              [[ "${{ needs.test-shellcheck-ci.result }}" != "success" ]] || \
              [[ "${{ needs.test-bicep-ci.result }}" != "success" ]] || \
              [[ "${{ needs.test-add-reviewer.result }}" == "failure" ]] || \
