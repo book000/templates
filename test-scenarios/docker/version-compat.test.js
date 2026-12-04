@@ -33,6 +33,11 @@ function createCore(outputs, logs = []) {
   }
 }
 
+const RUN_ID = 4242
+const TAG_OBJECT_SHA = 'f'.repeat(40)
+
+// tags: tags returned by listTags (peeled commit SHA); refObjects: git ref object per tag name
+// (a tag in `tags` without an entry is a lightweight tag); tagMessages: annotated tag message per tag object SHA.
 async function execute(id, env, options = {}) {
   const {
     eventName = 'pull_request_target',
@@ -40,44 +45,65 @@ async function execute(id, env, options = {}) {
     exists = false,
     existingObject = { type: 'commit', sha: 'b'.repeat(40) },
     taggedSha = 'b'.repeat(40),
-    refs = [],
+    tags = [],
+    refObjects = {},
+    tagMessages = {},
     createRefStatus,
-    refsAfterConflict,
+    tagsAfterConflict,
   } = options
   const saved = { ...process.env }
   Object.assign(process.env, env)
   const outputs = {}
   const logs = []
   const calls = []
-  let currentRefs = refs
+  let currentTags = tags
   const context = {
     eventName,
     ref,
     sha: 'b'.repeat(40),
+    runId: RUN_ID,
     repo: { owner: 'owner', repo: 'repo' },
   }
   const core = createCore(outputs, logs)
   const github = {
     paginate: async (method, args) => (await method(args)).data,
     rest: {
-      git: {
-        listMatchingRefs: async (args) => {
-          calls.push(['listMatchingRefs', args])
-          return { data: currentRefs }
+      repos: {
+        listTags: async (args) => {
+          calls.push(['listTags', args])
+          return { data: currentTags }
         },
+      },
+      git: {
         getRef: async (args) => {
           calls.push(['getRef', args])
+          const name = args.ref.replace(/^tags\//, '')
+          const listed = currentTags.find((tag) => tag.name === name)
+          if (listed) {
+            const object = refObjects[name] || { type: 'commit', sha: listed.commit.sha }
+            if (object === 'missing') throw { status: 404 }
+            return { data: { object } }
+          }
           if (!exists) throw { status: 404 }
           return { data: { object: existingObject } }
         },
         getTag: async (args) => {
           calls.push(['getTag', args])
-          return { data: { object: { type: 'commit', sha: taggedSha } } }
+          return {
+            data: {
+              message: tagMessages[args.tag_sha],
+              object: { type: 'commit', sha: taggedSha },
+            },
+          }
+        },
+        createTag: async (args) => {
+          calls.push(['createTag', args])
+          return { data: { sha: TAG_OBJECT_SHA } }
         },
         createRef: async (args) => {
           calls.push(['createRef', args])
           if (createRefStatus) {
-            if (refsAfterConflict) currentRefs = refsAfterConflict
+            if (tagsAfterConflict) currentTags = tagsAfterConflict
             throw { status: createRefStatus }
           }
         },
@@ -95,9 +121,22 @@ async function execute(id, env, options = {}) {
 }
 
 const POLL_INTERVAL_MS = 15 * 1000
+const CALLER_WITH_ONE_CALL = [
+  'jobs:',
+  '  docker-ci:',
+  '    uses: book000/templates/.github/workflows/reusable-docker.yml@master',
+  '',
+].join('\n')
 
-// jobsFor(run, poll) returns the jobs of an earlier unfinished run at the given poll (1-based).
-async function executeWait({ runs, jobsFor = () => [], currentRunNumber = 10 }) {
+// runs may be a function of the 1-based poll number.
+// jobsFor(run, poll) returns the jobs of an earlier unfinished run at the given poll.
+// fileFor(run) returns the caller file text of a run or throws.
+async function executeWait({
+  runs,
+  jobsFor = () => [],
+  fileFor = () => CALLER_WITH_ONE_CALL,
+  currentRunNumber = 10,
+}) {
   const outputs = {}
   const logs = []
   const calls = []
@@ -114,6 +153,7 @@ async function executeWait({ runs, jobsFor = () => [], currentRunNumber = 10 }) 
     runId: 1000,
     repo: { owner: 'owner', repo: 'repo' },
   }
+  const runsAt = () => (typeof runs === 'function' ? runs(polls) : runs)
   const github = {
     paginate: async (method, args) => (await method(args)).data,
     rest: {
@@ -131,12 +171,26 @@ async function executeWait({ runs, jobsFor = () => [], currentRunNumber = 10 }) 
         listWorkflowRuns: async (args) => {
           polls += 1
           calls.push(['listWorkflowRuns', args])
-          return { data: { workflow_runs: runs } }
+          return { data: { workflow_runs: runsAt() } }
         },
         listJobsForWorkflowRun: async (args) => {
           calls.push(['listJobsForWorkflowRun', args])
-          const run = runs.find((candidate) => candidate.id === args.run_id)
+          const run = runsAt().find((candidate) => candidate.id === args.run_id)
           return { data: jobsFor(run, polls) }
+        },
+      },
+      repos: {
+        getContent: async (args) => {
+          calls.push(['getContent', args])
+          const run = runsAt().find((candidate) => candidate.head_sha === args.ref)
+          const text = fileFor(run)
+          return {
+            data: {
+              type: 'file',
+              encoding: 'base64',
+              content: Buffer.from(text, 'utf8').toString('base64'),
+            },
+          }
         },
       },
     },
@@ -199,7 +253,10 @@ async function testSelectVersion() {
   )
 }
 
+const callNames = (result) => result.calls.map(([name]) => name)
+
 async function testTagVersion() {
+  const sameCommit = 'b'.repeat(40)
   const env = {
     VERSION: '1.2.4',
     TAG: 'v1.2.4',
@@ -208,27 +265,37 @@ async function testTagVersion() {
     CUSTOM_VERSION: '',
     RUN_ATTEMPT: '1',
   }
-  const published = await execute('tag-version', env)
-  assert.deepEqual(published.outputs, {
+  const proceeded = {
     new_version: env.VERSION, new_tag: env.TAG, changelog: env.CHANGELOG,
+  }
+  const published = await execute('tag-version', env)
+  assert.deepEqual(published.outputs, proceeded)
+  assert.deepEqual(callNames(published), [
+    'listTags', 'getRef', 'createTag', 'createRef',
+  ])
+  assert.deepEqual(published.calls[0][1], { owner: 'owner', repo: 'repo', per_page: 100 })
+  assert.deepEqual(published.calls[2][1], {
+    owner: 'owner',
+    repo: 'repo',
+    tag: 'v1.2.4',
+    message: `docker-run:${RUN_ID}`,
+    object: sameCommit,
+    type: 'commit',
   })
-  assert.deepEqual(
-    published.calls.map(([name]) => name),
-    ['listMatchingRefs', 'getRef', 'createRef']
-  )
-  assert.equal(published.calls[2][1].sha, 'b'.repeat(40))
-  assert.equal(published.calls[2][1].ref, 'refs/tags/v1.2.4')
+  assert.deepEqual(published.calls[3][1], {
+    owner: 'owner', repo: 'repo', ref: 'refs/tags/v1.2.4', sha: TAG_OBJECT_SHA,
+  })
 
   // A re-run (attempt > 1) bypasses the duplicate guard and keeps the re-run rule.
   const rerunEnv = { ...env, RUN_ATTEMPT: '2' }
   const existing = await execute('tag-version', rerunEnv, { exists: true })
-  assert.deepEqual(existing.calls.map(([name]) => name), ['getRef'])
-  assert.deepEqual(existing.outputs, published.outputs)
+  assert.deepEqual(callNames(existing), ['getRef'])
+  assert.deepEqual(existing.outputs, proceeded)
   const annotated = await execute('tag-version', rerunEnv, {
     exists: true,
     existingObject: { type: 'tag', sha: 'c'.repeat(40) },
   })
-  assert.deepEqual(annotated.calls.map(([name]) => name), ['getRef', 'getTag'])
+  assert.deepEqual(callNames(annotated), ['getRef', 'getTag'])
   assert.equal(annotated.outputs.new_tag, env.TAG)
   const otherCommit = 'd'.repeat(40)
   for (const options of [
@@ -242,7 +309,7 @@ async function testTagVersion() {
     await assert.rejects(
       execute('tag-version', rerunEnv, options),
       new Error(
-        `Tag ${env.TAG} already exists on ${otherCommit}, not on this run's commit ${'b'.repeat(40)}. Another run claimed this version first; re-run this workflow to compute the next version.`
+        `Tag ${env.TAG} already exists on ${otherCommit}, not on this run's commit ${sameCommit}. Another run claimed this version first; re-run this workflow to compute the next version.`
       )
     )
   }
@@ -252,69 +319,97 @@ async function testTagVersion() {
   assert.equal(dryRun.outputs.skip, undefined)
 
   // Duplicate-release guard: another run already tagged this commit.
-  const sameCommit = 'b'.repeat(40)
   const skipExpected = {
     skip: 'true', new_version: '', new_tag: '', changelog: '',
   }
   const lightweight = await execute('tag-version', env, {
-    refs: [
-      { ref: 'refs/tags/latest', object: { type: 'commit', sha: sameCommit } },
-      { ref: 'refs/tags/v1.2.3', object: { type: 'commit', sha: 'e'.repeat(40) } },
-      { ref: 'refs/tags/v1.3.0', object: { type: 'commit', sha: sameCommit } },
+    tags: [
+      { name: 'latest', commit: { sha: sameCommit } },
+      { name: 'v1.2.3', commit: { sha: 'e'.repeat(40) } },
+      { name: 'v1.3.0', commit: { sha: sameCommit } },
     ],
   })
   assert.deepEqual(lightweight.outputs, skipExpected)
-  assert.deepEqual(lightweight.calls.map(([name]) => name), ['listMatchingRefs'])
-  assert.equal(lightweight.calls[0][1].ref, 'tags/')
+  assert.deepEqual(callNames(lightweight), ['listTags', 'getRef'])
+  assert.equal(lightweight.calls[1][1].ref, 'tags/v1.3.0')
   assert.ok(
     lightweight.logs.some((line) => line.startsWith('summary: ') && line.includes('v1.3.0')),
     'The skip must be reported in the job summary with the existing tag'
   )
-  const annotatedGuard = await execute('tag-version', env, {
-    refs: [{ ref: 'refs/tags/1.3.0', object: { type: 'tag', sha: 'c'.repeat(40) } }],
+  const otherRun = await execute('tag-version', env, {
+    tags: [{ name: '1.3.0', commit: { sha: sameCommit } }],
+    refObjects: { '1.3.0': { type: 'tag', sha: 'c'.repeat(40) } },
+    tagMessages: { ['c'.repeat(40)]: 'docker-run:1' },
   })
-  assert.deepEqual(annotatedGuard.outputs, skipExpected)
-  assert.deepEqual(
-    annotatedGuard.calls.map(([name]) => name),
-    ['listMatchingRefs', 'getTag']
-  )
+  assert.deepEqual(otherRun.outputs, skipExpected)
+  assert.deepEqual(callNames(otherRun), ['listTags', 'getRef', 'getTag'])
+  assert.equal(otherRun.calls[2][1].tag_sha, 'c'.repeat(40))
   const unrelatedTags = await execute('tag-version', env, {
-    refs: [
-      { ref: 'refs/tags/latest', object: { type: 'commit', sha: sameCommit } },
-      { ref: 'refs/tags/v1.2.3', object: { type: 'commit', sha: 'e'.repeat(40) } },
+    tags: [
+      { name: 'latest', commit: { sha: sameCommit } },
+      { name: 'v1.2.3', commit: { sha: 'e'.repeat(40) } },
     ],
   })
-  assert.deepEqual(unrelatedTags.outputs, {
-    new_version: env.VERSION, new_tag: env.TAG, changelog: env.CHANGELOG,
+  assert.deepEqual(unrelatedTags.outputs, proceeded)
+  assert.deepEqual(callNames(unrelatedTags), [
+    'listTags', 'getRef', 'createTag', 'createRef',
+  ])
+
+  // A tag of the same workflow run (a sibling job) is not a duplicate.
+  const ownTag = {
+    tags: [{ name: 'v1.3.0', commit: { sha: sameCommit } }],
+    refObjects: { 'v1.3.0': { type: 'tag', sha: 'c'.repeat(40) } },
+    tagMessages: { ['c'.repeat(40)]: `docker-run:${RUN_ID}` },
+  }
+  const sibling = await execute('tag-version', env, ownTag)
+  assert.deepEqual(sibling.outputs, proceeded)
+  assert.deepEqual(callNames(sibling), [
+    'listTags', 'getRef', 'getTag', 'getRef', 'createTag', 'createRef',
+  ])
+  const siblingAndOther = await execute('tag-version', env, {
+    tags: [
+      { name: 'v1.3.0', commit: { sha: sameCommit } },
+      { name: 'v1.3.1', commit: { sha: sameCommit } },
+    ],
+    refObjects: ownTag.refObjects,
+    tagMessages: ownTag.tagMessages,
   })
+  assert.deepEqual(siblingAndOther.outputs, skipExpected)
+  assert.ok(
+    siblingAndOther.logs.some((line) => line.startsWith('summary: ') && line.includes('v1.3.1')),
+    'A tag of another run is found even when a sibling tag exists on the commit'
+  )
+
   const withCustomVersion = await execute(
     'tag-version',
     { ...env, CUSTOM_VERSION: '1.2.4' },
-    { refs: [{ ref: 'refs/tags/v1.3.0', object: { type: 'commit', sha: sameCommit } }] }
+    { tags: [{ name: 'v1.3.0', commit: { sha: sameCommit } }] }
   )
-  assert.deepEqual(
-    withCustomVersion.calls.map(([name]) => name),
-    ['getRef', 'createRef']
-  )
+  assert.deepEqual(callNames(withCustomVersion), [
+    'getRef', 'createTag', 'createRef',
+  ])
   const rerunWithTag = await execute('tag-version', rerunEnv, {
-    refs: [{ ref: 'refs/tags/v1.3.0', object: { type: 'commit', sha: sameCommit } }],
+    tags: [{ name: 'v1.3.0', commit: { sha: sameCommit } }],
   })
-  assert.deepEqual(
-    rerunWithTag.calls.map(([name]) => name),
-    ['getRef', 'createRef']
-  )
+  assert.deepEqual(callNames(rerunWithTag), ['getRef', 'createTag', 'createRef'])
 
   // Tag creation race: the other run wins between getRef and createRef.
   const raced = await execute('tag-version', env, {
     createRefStatus: 422,
-    refsAfterConflict: [
-      { ref: 'refs/tags/v1.2.4', object: { type: 'commit', sha: sameCommit } },
-    ],
+    tagsAfterConflict: [{ name: 'v1.2.4', commit: { sha: sameCommit } }],
   })
   assert.deepEqual(raced.outputs, skipExpected)
-  assert.deepEqual(
-    raced.calls.map(([name]) => name),
-    ['listMatchingRefs', 'getRef', 'createRef', 'listMatchingRefs']
+  assert.deepEqual(callNames(raced), [
+    'listTags', 'getRef', 'createTag', 'createRef', 'listTags', 'getRef',
+  ])
+  await assert.rejects(
+    execute('tag-version', env, {
+      createRefStatus: 422,
+      tagsAfterConflict: ownTag.tags,
+      refObjects: ownTag.refObjects,
+      tagMessages: ownTag.tagMessages,
+    }),
+    (error) => error.status === 422
   )
   await assert.rejects(
     execute('tag-version', env, { createRefStatus: 422 }),
@@ -324,77 +419,12 @@ async function testTagVersion() {
     execute('tag-version', env, { createRefStatus: 500 }),
     (error) => error.status === 500
   )
-}
-
-async function testWaitEarlierRuns() {
-  const run = (id, runNumber, status) => ({ id, run_number: runNumber, status })
-
-  const none = await executeWait({
-    runs: [run(1000, 10, 'in_progress'), run(9, 9, 'completed'), run(11, 11, 'queued')],
-  })
-  assert.equal(none.polls, 1)
-  assert.deepEqual(
-    none.calls.map(([name]) => name),
-    ['getWorkflowRun', 'listWorkflowRuns']
-  )
-  assert.deepEqual(none.calls[1][1], {
-    owner: 'owner',
-    repo: 'repo',
-    workflow_id: 7,
-    event: 'push',
-    branch: 'main',
-    per_page: 100,
-  })
-
-  const finishedCalc = await executeWait({
-    runs: [run(1000, 10, 'in_progress'), run(9, 9, 'in_progress')],
-    jobsFor: () => [calcJob('completed', 'success'), { name: 'Docker CI / Docker build', status: 'in_progress' }],
-  })
-  assert.equal(finishedCalc.polls, 1)
-  assert.deepEqual(finishedCalc.calls[2], [
-    'listJobsForWorkflowRun',
-    { owner: 'owner', repo: 'repo', run_id: 9, filter: 'latest', per_page: 100 },
-  ])
-
-  const failedEarlier = await executeWait({
-    runs: [run(1000, 10, 'in_progress'), run(9, 9, 'in_progress')],
-    jobsFor: () => [calcJob('completed', 'failure')],
-  })
-  assert.equal(failedEarlier.polls, 1)
-
-  const slowEarlier = await executeWait({
-    runs: [run(1000, 10, 'in_progress'), run(8, 8, 'in_progress'), run(9, 9, 'queued')],
-    jobsFor: (target, poll) => {
-      if (target.run_number === 8) {
-        return [calcJob(poll < 3 ? 'in_progress' : 'completed', 'success')]
-      }
-      return poll < 2 ? [] : [calcJob('completed', 'success')]
-    },
-  })
-  assert.equal(slowEarlier.polls, 3)
-  assert.equal(slowEarlier.waitedMs, 2 * POLL_INTERVAL_MS)
-  const jobListCalls = (runId) =>
-    slowEarlier.calls.filter(
-      ([name, args]) => name === 'listJobsForWorkflowRun' && args.run_id === runId
-    ).length
-  assert.equal(jobListCalls(8), 3)
-  assert.equal(jobListCalls(9), 2, 'A run whose calc job has completed is not queried again')
-  assert.deepEqual(
-    slowEarlier.logs.filter((line) => line.includes('waiting')),
-    [
-      'Run #10 is waiting for run(s) 8, 9',
-      'Run #10 is waiting for run(s) 8',
-    ]
-  )
-
   await assert.rejects(
-    executeWait({
-      runs: [run(1000, 10, 'in_progress'), run(9, 9, 'in_progress')],
-      jobsFor: () => [calcJob('in_progress')],
+    execute('tag-version', env, {
+      tags: [{ name: 'v1.3.0', commit: { sha: sameCommit } }],
+      refObjects: { 'v1.3.0': 'missing' },
     }),
-    new Error(
-      'Timed out after 60 minutes waiting for the "Calculate next version" job of run(s) 9'
-    )
+    (error) => error.status === 404
   )
 }
 
@@ -424,20 +454,19 @@ async function testPinnedSha() {
     /unexpected suffix/
   )
   const published = await execute('tag-version', env)
-  assert.deepEqual(published.calls.map(([name]) => name), [
-    'listMatchingRefs',
-    'getRef',
-    'createRef',
+  assert.deepEqual(callNames(published), [
+    'listTags', 'getRef', 'createTag', 'createRef',
   ])
-  assert.equal(published.calls[2][1].sha, pinned)
-  assert.equal(published.calls[2][1].ref, 'refs/tags/v1.2.4')
+  assert.equal(published.calls[2][1].object, pinned)
+  assert.equal(published.calls[3][1].ref, 'refs/tags/v1.2.4')
+  assert.equal(published.calls[3][1].sha, TAG_OBJECT_SHA)
 
   const rerunEnv = { ...env, RUN_ATTEMPT: '2' }
   const existing = await execute('tag-version', rerunEnv, {
     exists: true,
     existingObject: { type: 'commit', sha: pinned },
   })
-  assert.deepEqual(existing.calls.map(([name]) => name), ['getRef'])
+  assert.deepEqual(callNames(existing), ['getRef'])
   await assert.rejects(
     execute('tag-version', rerunEnv, { exists: true }),
     new Error(
@@ -446,20 +475,177 @@ async function testPinnedSha() {
   )
 
   const releasedAtPinned = await execute('tag-version', env, {
-    refs: [
-      { ref: 'refs/tags/v1.3.0', object: { type: 'commit', sha: pinned } },
-    ],
+    tags: [{ name: 'v1.3.0', commit: { sha: pinned } }],
   })
   assert.equal(releasedAtPinned.outputs.skip, 'true')
   const releasedAtEventSha = await execute('tag-version', env, {
-    refs: [
-      { ref: 'refs/tags/v1.3.0', object: { type: 'commit', sha: 'b'.repeat(40) } },
-    ],
+    tags: [{ name: 'v1.3.0', commit: { sha: 'b'.repeat(40) } }],
   })
   assert.equal(
     releasedAtEventSha.outputs.skip,
     undefined,
     'The guard compares tags with the pinned commit, not the event commit'
+  )
+}
+
+async function testWaitEarlierRuns() {
+  const run = (id, runNumber, status) => ({
+    id,
+    run_number: runNumber,
+    status,
+    path: '.github/workflows/docker.yml',
+    head_sha: `sha-${id}`,
+  })
+  const callerWith = (lines) => ['jobs:', ...lines, ''].join('\n')
+
+  const none = await executeWait({
+    runs: [run(1000, 10, 'in_progress'), run(9, 9, 'completed'), run(11, 11, 'queued')],
+  })
+  assert.equal(none.polls, 1)
+  assert.deepEqual(
+    none.calls.map(([name]) => name),
+    ['getWorkflowRun', 'listWorkflowRuns']
+  )
+  assert.deepEqual(none.calls[1][1], {
+    owner: 'owner',
+    repo: 'repo',
+    workflow_id: 7,
+    event: 'push',
+    branch: 'main',
+    per_page: 100,
+  })
+
+  const finishedCalc = await executeWait({
+    runs: [run(1000, 10, 'in_progress'), run(9, 9, 'in_progress')],
+    jobsFor: () => [calcJob('completed', 'success'), { name: 'Docker CI / Docker build', status: 'in_progress' }],
+  })
+  assert.equal(finishedCalc.polls, 1)
+  assert.deepEqual(
+    finishedCalc.calls.filter(([name]) => name === 'listJobsForWorkflowRun'),
+    [[
+      'listJobsForWorkflowRun',
+      { owner: 'owner', repo: 'repo', run_id: 9, filter: 'latest', per_page: 100 },
+    ]]
+  )
+  assert.deepEqual(
+    finishedCalc.calls.filter(([name]) => name === 'getContent'),
+    [[
+      'getContent',
+      { owner: 'owner', repo: 'repo', path: '.github/workflows/docker.yml', ref: 'sha-9' },
+    ]]
+  )
+  assert.deepEqual(
+    finishedCalc.logs.filter((line) => line.includes('expects')),
+    ['Run #9 expects 1 Calculate next version job(s)']
+  )
+
+  const failedEarlier = await executeWait({
+    runs: [run(1000, 10, 'in_progress'), run(9, 9, 'in_progress')],
+    jobsFor: () => [calcJob('completed', 'failure')],
+  })
+  assert.equal(failedEarlier.polls, 1)
+
+  const slowEarlier = await executeWait({
+    runs: [run(1000, 10, 'in_progress'), run(8, 8, 'in_progress'), run(9, 9, 'queued')],
+    jobsFor: (target, poll) => {
+      if (target.run_number === 8) {
+        return [calcJob(poll < 3 ? 'in_progress' : 'completed', 'success')]
+      }
+      return poll < 2 ? [] : [calcJob('completed', 'success')]
+    },
+  })
+  assert.equal(slowEarlier.polls, 3)
+  assert.equal(slowEarlier.waitedMs, 2 * POLL_INTERVAL_MS)
+  const callsFor = (result, name, runId) =>
+    result.calls.filter(
+      ([callName, args]) =>
+        callName === name && (args.run_id === runId || args.ref === `sha-${runId}`)
+    ).length
+  assert.equal(callsFor(slowEarlier, 'listJobsForWorkflowRun', 8), 3)
+  assert.equal(
+    callsFor(slowEarlier, 'listJobsForWorkflowRun', 9),
+    2,
+    'A run whose calc jobs have completed is not queried again'
+  )
+  assert.equal(callsFor(slowEarlier, 'getContent', 8), 1, 'The caller file is read once per run')
+  assert.equal(callsFor(slowEarlier, 'getContent', 9), 1, 'The caller file is read once per run')
+  assert.deepEqual(
+    slowEarlier.logs.filter((line) => line.includes('waiting')),
+    [
+      'Run #10 is waiting for run(s) 8, 9',
+      'Run #10 is waiting for run(s) 8',
+    ]
+  )
+
+  // A caller with three calls of the reusable workflow: wait for three calc jobs.
+  const threeCalls = callerWith([
+    '  a:',
+    '    uses: ./.github/workflows/reusable-docker.yml',
+    '  b:',
+    '    uses: book000/templates/.github/workflows/reusable-docker.yml@master',
+    '  c:',
+    '    uses: "book000/templates/.github/workflows/reusable-docker.yml@master" # pinned by Renovate',
+    '  # uses: book000/templates/.github/workflows/reusable-docker.yml@master',
+    '  d:',
+    '    uses: book000/templates/.github/workflows/my-reusable-docker.yml@master',
+  ])
+  const chained = await executeWait({
+    runs: [run(1000, 10, 'in_progress'), run(9, 9, 'in_progress')],
+    fileFor: () => threeCalls,
+    jobsFor: (_target, poll) => {
+      if (poll === 1) return [calcJob('completed', 'success')]
+      if (poll === 2) return [calcJob('completed', 'success'), calcJob('completed', 'success')]
+      if (poll === 3) {
+        return [calcJob('completed', 'success'), calcJob('completed', 'success'), calcJob('in_progress')]
+      }
+      return [calcJob('completed', 'success'), calcJob('completed', 'success'), calcJob('completed', 'failure')]
+    },
+  })
+  assert.equal(chained.polls, 4)
+  assert.deepEqual(
+    chained.logs.filter((line) => line.includes('expects')),
+    ['Run #9 expects 3 Calculate next version job(s)']
+  )
+  assert.equal(callsFor(chained, 'getContent', 9), 1)
+
+  // The caller file cannot be used: wait for the whole earlier run.
+  const unknownLog =
+    'Run #9 expects an unknown number of Calculate next version jobs; waiting for the whole run'
+  for (const fileFor of [
+    () => { throw { status: 404 } },
+    () => callerWith(['  a:', '    uses: actions/checkout@v7']),
+  ]) {
+    const whole = await executeWait({
+      runs: (poll) => [run(1000, 10, 'in_progress'), run(9, 9, poll < 3 ? 'in_progress' : 'completed')],
+      fileFor,
+      jobsFor: () => [calcJob('completed', 'success')],
+    })
+    assert.equal(whole.polls, 3)
+    assert.deepEqual(whole.logs.filter((line) => line.includes('expects')), [unknownLog])
+    assert.equal(callsFor(whole, 'getContent', 9), 1)
+  }
+
+  // A path with a ref suffix is read without the suffix.
+  const suffixed = await executeWait({
+    runs: [
+      run(1000, 10, 'in_progress'),
+      { ...run(9, 9, 'in_progress'), path: '.github/workflows/docker.yml@refs/heads/main' },
+    ],
+    jobsFor: () => [calcJob('completed', 'success')],
+  })
+  assert.equal(
+    suffixed.calls.find(([name]) => name === 'getContent')[1].path,
+    '.github/workflows/docker.yml'
+  )
+
+  await assert.rejects(
+    executeWait({
+      runs: [run(1000, 10, 'in_progress'), run(9, 9, 'in_progress')],
+      jobsFor: () => [calcJob('in_progress')],
+    }),
+    new Error(
+      'Timed out after 60 minutes waiting for the "Calculate next version" job of run(s) 9'
+    )
   )
 }
 

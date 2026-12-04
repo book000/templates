@@ -128,6 +128,26 @@ jobs:
             const intervalMs = 15 * 1000;
             const deadline = Date.now() + 60 * 60 * 1000;
             const settledRuns = new Set();
+            const expectedCalcJobs = new Map();
+            // Number of calls of this reusable workflow in the caller file of a run; each call creates one "Calculate next version" job.
+            // The jobs of a chained caller appear one after another, so it is the only way to know that none is still to come.
+            const expectedCalcJobsOf = async (run) => {
+              if (expectedCalcJobs.has(run.id)) return expectedCalcJobs.get(run.id);
+              let expected = Infinity;
+              try {
+                const { data } = await github.rest.repos.getContent({ owner, repo, path: run.path.replace(/@.*$/, ''), ref: run.head_sha });
+                const calls = Buffer.from(data.content, 'base64').toString('utf8')
+                  .match(/^\s*uses:\s*["']?(?:\S*\/)?reusable-docker\.yml(?:@[^\s"']+)?["']?\s*(?:#.*)?$/gm) || [];
+                if (calls.length > 0) expected = calls.length;
+              } catch (error) {
+                core.info(`Cannot read the caller file of run #${run.run_number}: ${error.message || error.status}`);
+              }
+              core.info(expected === Infinity
+                ? `Run #${run.run_number} expects an unknown number of Calculate next version jobs; waiting for the whole run`
+                : `Run #${run.run_number} expects ${expected} Calculate next version job(s)`);
+              expectedCalcJobs.set(run.id, expected);
+              return expected;
+            };
             const { data: current } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: context.runId });
             for (;;) {
               const { data } = await github.rest.actions.listWorkflowRuns({
@@ -141,11 +161,16 @@ jobs:
               const awaited = [];
               for (const run of data.workflow_runs) {
                 if (run.run_number >= current.run_number || run.status === 'completed' || settledRuns.has(run.id)) continue;
+                const expected = await expectedCalcJobsOf(run);
+                if (expected === Infinity) {
+                  awaited.push(run.run_number);
+                  continue;
+                }
                 const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
                   owner, repo, run_id: run.id, filter: 'latest', per_page: 100,
                 });
                 const calcJobs = jobs.filter((job) => job.name.endsWith('Calculate next version'));
-                if (calcJobs.length === 0 || calcJobs.some((job) => job.status !== 'completed')) {
+                if (calcJobs.length < expected || calcJobs.some((job) => job.status !== 'completed')) {
                   awaited.push(run.run_number);
                 } else {
                   settledRuns.add(run.id);
@@ -252,17 +277,17 @@ jobs:
             if (IS_MERGED === 'true') {
               const { owner, repo } = context.repo;
               const targetSha = PINNED_SHA || context.sha;
-              // Returns the version tag that points at this run's commit, or an empty string
+              // Version tags are annotated and record the workflow run, so a tag of this run (a sibling job) is not a duplicate
+              const runMarker = `docker-run:${context.runId}`;
+              // Returns a version tag that another workflow run created for this run's commit, or an empty string
               const findReleasedTag = async () => {
-                const refs = await github.paginate(github.rest.git.listMatchingRefs, { owner, repo, ref: 'tags/', per_page: 100 });
-                for (const ref of refs) {
-                  const name = ref.ref.replace(/^refs\/tags\//, '');
-                  if (!/^v?\d+\.\d+\.\d+/.test(name)) continue;
-                  let sha = ref.object.sha;
-                  if (ref.object.type === 'tag') {
-                    sha = (await github.rest.git.getTag({ owner, repo, tag_sha: sha })).data.object.sha;
-                  }
-                  if (sha === targetSha) return name;
+                const tags = await github.paginate(github.rest.repos.listTags, { owner, repo, per_page: 100 });
+                for (const tag of tags) {
+                  if (!/^v?\d+\.\d+\.\d+/.test(tag.name) || tag.commit.sha !== targetSha) continue;
+                  const { data: { object } } = await github.rest.git.getRef({ owner, repo, ref: `tags/${tag.name}` });
+                  if (object.type !== 'tag') return tag.name;
+                  const { data: annotated } = await github.rest.git.getTag({ owner, repo, tag_sha: object.sha });
+                  if ((annotated.message || '').trim() !== runMarker) return tag.name;
                 }
                 return '';
               };
@@ -290,8 +315,9 @@ jobs:
                 if (error.status !== 404) throw error;
               }
               if (!existing) {
+                const tagObject = await github.rest.git.createTag({ owner, repo, tag: TAG, message: runMarker, object: targetSha, type: 'commit' });
                 try {
-                  await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${TAG}`, sha: targetSha });
+                  await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${TAG}`, sha: tagObject.data.sha });
                 } catch (error) {
                   if (error.status !== 422 || !checkDuplicate) throw error;
                   const releasedTag = await findReleasedTag();
