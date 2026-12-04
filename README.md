@@ -53,9 +53,11 @@ mkdir -p .github/workflows ; wget -O .github/workflows/docker.yml https://raw.gi
 |  | `is-merged` | Is merged | `boolean` | `${{ github.event.pull_request.merged == true }}` |
 |  | `is-release` | Whether to release | `boolean` | `true` |
 |  | `pr-head-sha` | Pull request head SHA | `string` | `${{ github.event.pull_request.head.sha }}` |
+|  | `pinned-sha` | Full 40-character commit SHA to pin every checkout, the calculated version and changelog, the created Git tag and the image tags to. When empty, the revision is derived from the event as before. Takes precedence over is-merged and pr-head-sha. | `string` | `` |
 |  | `version` | Next custom version (Not included prefix) | `string` | `` |
 |  | `allow-unsafe-pr-checkout` | Allow checking out a fork pull request's head SHA from a pull_request_target-triggered workflow. Only set this to true after the caller workflow has gated it behind a manual review step (e.g. an Environment approval), since this defeats actions/checkout's default pwn-request protection. | `boolean` | `false` |
 |  | `light-runs-on` | Runner label for lightweight jobs (e.g. ubuntu-slim, ubuntu-latest) | `string` | `ubuntu-slim` |
+|  | `export-cache` | Export the build cache to the GitHub Actions cache. Set to false to never export it. Even when true, the export is skipped on pull_request_target runs, because their cache token is read-only. Restoring the cache still works there. | `boolean` | `true` |
 
 ### hadolint-ci.yml
 
@@ -142,7 +144,7 @@ mkdir -p .github/workflows ; wget -O .github/workflows/shellcheck-ci.yml https:/
 `docker.yml` builds pull requests and, on every push to `main` or `master`, builds, pushes and releases. The merge-time build runs from the `push` trigger (not from the `closed` + merged `pull_request_target` run) because only a trusted run can write the GitHub Actions cache: `pull_request_target` runs get a read-only cache token. The cache scope is the same across events, so `pull_request_target` runs (including fork PRs approved through the `fork-pr-build` Environment) restore the cache that a `push` run wrote.
 
 - **One version per merge.** Each `push` run waits until the `Calculate next version` job of every earlier `push` run of the same workflow on the same branch has finished (it fails after 60 minutes), so tags are created in merge order even when several merges land at once. The caller job must grant `actions: read` (the template does).
-- **Migrating a caller.** Replace the caller file with the current `docker.yml`: remove `closed` from the `pull_request_target` types, add the `push` trigger, pass `is-merged: ${{ github.event_name == 'push' }}`, and keep the `permissions` of the `docker-ci` job. A caller that temporarily has both the old `closed` handling and the `push` trigger still releases once per merge: the run that finds a version tag on its commit skips build and release.
+- **Migrating a caller.** Replace the caller file with the current `docker.yml`: remove `closed` from the `pull_request_target` types, add the `push` trigger, pass `is-merged: ${{ github.event_name == 'push' }}`, and keep the `permissions` of the `docker-ci` job. A caller that temporarily has both the old `closed` handling and the `push` trigger normally releases once per merge: the run that finds a version tag on its commit skips build and release. Keep both only while migrating, because near-simultaneous merges can still make the old-trigger run fail and need a re-run.
 - **Direct pushes.** A push to the default branch that is not a merge (for example a bot commit pushed with a PAT or an App token) is released like a merge. Put `[skip ci]` in its commit message to skip the run. A pull request title or body containing `[skip ci]` ends up in a squash-merge commit message and skips the release too.
 - **No cache write for `pull_request_target`.** Granting write access to `pull_request_target` runs reintroduces cache-poisoning risk and is not recommended.
 

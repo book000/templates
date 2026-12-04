@@ -27,6 +27,10 @@ on:
         description: Pull request head SHA
         type: string
         default: ${{ github.event.pull_request.head.sha }}
+      pinned-sha:
+        description: Full 40-character commit SHA to pin every checkout, the calculated version and changelog, the created Git tag and the image tags to. When empty, the revision is derived from the event as before. Takes precedence over is-merged and pr-head-sha.
+        type: string
+        default: ""
       version:
         description: Next custom version (Not included prefix)
         type: string
@@ -39,6 +43,10 @@ on:
         description: Runner label for lightweight jobs (e.g. ubuntu-slim, ubuntu-latest)
         type: string
         default: ubuntu-slim
+      export-cache:
+        description: Export the build cache to the GitHub Actions cache. Set to false to never export it. Even when true, the export is skipped on pull_request_target runs, because their cache token is read-only. Restoring the cache still works there.
+        type: boolean
+        default: true
     outputs:
       version:
         description: Next version
@@ -99,6 +107,16 @@ jobs:
       need-upload: ${{ steps.need-upload.outputs.need-upload }}
 
     steps:
+      - name: 🔍 Validate pinned SHA
+        if: inputs.pinned-sha != ''
+        env:
+          PINNED_SHA: ${{ inputs.pinned-sha }}
+        run: |
+          if [[ ! "$PINNED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "pinned-sha must be a full 40-character lowercase hex commit SHA, got: $PINNED_SHA" >&2
+            exit 1
+          fi
+
       # Runs before checkout so that the tags fetched afterwards include those created by earlier runs
       - name: ⏳ Wait for earlier runs
         id: wait-earlier-runs
@@ -145,8 +163,8 @@ jobs:
       - name: 📥 Check out the repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Use github.event.pull_request.head.sha when not merged, github.sha on push (the exact merged commit), and github.base_ref for a merged pull_request_target run
-          ref: ${{ inputs.is-merged == true && (github.event_name == 'push' && github.sha || github.base_ref) || inputs.pr-head-sha }}
+          # pinned-sha wins; otherwise github.event.pull_request.head.sha when not merged, github.sha on push (the exact merged commit), and github.base_ref for a merged pull_request_target run
+          ref: ${{ inputs.pinned-sha || (inputs.is-merged == true && (github.event_name == 'push' && github.sha || github.base_ref) || inputs.pr-head-sha) }}
           fetch-depth: 0
           allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
@@ -155,6 +173,7 @@ jobs:
         uses: mathieudutour/github-tag-action@af99e60ce8132224b8e6ebab5023449fe256ed46 # v7.0.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          commit_sha: ${{ inputs.pinned-sha }}
           default_bump: "minor"
           custom_release_rules: "feat:minor:✨ Features,fix:patch:🐛 Fixes,docs:patch:📰 Docs,chore:patch:🎨 Chore,perf:patch:🎈 Performance improvements,refactor:patch:🧹 Refactoring,build:patch:🔍 Build,ci:patch:🔍 CI,revert:patch:⏪ Revert,style:patch:🧹 Style,test:patch:👀 Test,release:major:📦 Release"
           commit_analyzer_preset: angular
@@ -169,6 +188,7 @@ jobs:
         uses: mathieudutour/github-tag-action@af99e60ce8132224b8e6ebab5023449fe256ed46 # v7.0.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          commit_sha: ${{ inputs.pinned-sha }}
           default_bump: "minor"
           force_bump: minor
           force_prerelease_bump: prerelease
@@ -184,13 +204,14 @@ jobs:
         env:
           CALCULATED_VERSION: ${{ steps.calculate-version.outputs.new_version || steps.fallback-version.outputs.new_version }}
           CUSTOM_VERSION: ${{ inputs.version }}
+          PINNED_SHA: ${{ inputs.pinned-sha }}
         with:
           script: |
             let version = process.env.CALCULATED_VERSION;
             const isPullRequest = context.ref.startsWith('refs/pull/') ||
               ['pull_request', 'pull_request_target', 'pull_request_review', 'pull_request_review_comment'].includes(context.eventName);
             if (!process.env.CUSTOM_VERSION.trim() && (isPullRequest || context.eventName === 'push')) {
-              const suffix = `-${context.sha.slice(0, 7)}`;
+              const suffix = `-${(process.env.PINNED_SHA || context.sha).slice(0, 7)}`;
               if (version.endsWith(suffix)) {
                 version = version.slice(0, -suffix.length);
               } else if (isPullRequest) {
@@ -206,6 +227,7 @@ jobs:
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           custom_tag: ${{ steps.select-version.outputs.version }}
+          commit_sha: ${{ inputs.pinned-sha }}
           custom_release_rules: "feat:minor:✨ Features,fix:patch:🐛 Fixes,docs:patch:📰 Docs,chore:patch:🎨 Chore,perf:patch:🎈 Performance improvements,refactor:patch:🧹 Refactoring,build:patch:🔍 Build,ci:patch:🔍 CI,revert:patch:⏪ Revert,style:patch:🧹 Style,test:patch:👀 Test,release:major:📦 Release"
           commit_analyzer_preset: angular
           ignore_keywords: ""
@@ -222,12 +244,14 @@ jobs:
           VERSION: ${{ steps.release-notes.outputs.new_version }}
           TAG: ${{ steps.release-notes.outputs.new_tag }}
           CHANGELOG: ${{ steps.release-notes.outputs.changelog }}
+          PINNED_SHA: ${{ inputs.pinned-sha }}
         with:
           script: |
-            const { VERSION, TAG, CHANGELOG, IS_MERGED, CUSTOM_VERSION, RUN_ATTEMPT } = process.env;
+            const { VERSION, TAG, CHANGELOG, IS_MERGED, CUSTOM_VERSION, RUN_ATTEMPT, PINNED_SHA } = process.env;
             if (!VERSION || !TAG) throw new Error('Version calculation produced no tag');
             if (IS_MERGED === 'true') {
               const { owner, repo } = context.repo;
+              const targetSha = PINNED_SHA || context.sha;
               // Returns the version tag that points at this run's commit, or an empty string
               const findReleasedTag = async () => {
                 const refs = await github.paginate(github.rest.git.listMatchingRefs, { owner, repo, ref: 'tags/', per_page: 100 });
@@ -238,13 +262,13 @@ jobs:
                   if (ref.object.type === 'tag') {
                     sha = (await github.rest.git.getTag({ owner, repo, tag_sha: sha })).data.object.sha;
                   }
-                  if (sha === context.sha) return name;
+                  if (sha === targetSha) return name;
                 }
                 return '';
               };
               const skipRelease = async (releasedTag) => {
-                core.info(`Commit ${context.sha} is already released as ${releasedTag}; skipping build and release`);
-                await core.summary.addRaw(`Skipped: commit \`${context.sha}\` was already released as \`${releasedTag}\` by another run.`).write();
+                core.info(`Commit ${targetSha} is already released as ${releasedTag}; skipping build and release`);
+                await core.summary.addRaw(`Skipped: commit \`${targetSha}\` was already released as \`${releasedTag}\` by another run.`).write();
                 core.setOutput('skip', 'true');
                 core.setOutput('new_version', '');
                 core.setOutput('new_tag', '');
@@ -267,7 +291,7 @@ jobs:
               }
               if (!existing) {
                 try {
-                  await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${TAG}`, sha: context.sha });
+                  await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${TAG}`, sha: targetSha });
                 } catch (error) {
                   if (error.status !== 422 || !checkDuplicate) throw error;
                   const releasedTag = await findReleasedTag();
@@ -282,8 +306,8 @@ jobs:
                 if (existing.data.object.type === 'tag') {
                   tagSha = (await github.rest.git.getTag({ owner, repo, tag_sha: tagSha })).data.object.sha;
                 }
-                if (tagSha !== context.sha) {
-                  throw new Error(`Tag ${TAG} already exists on ${tagSha}, not on this run's commit ${context.sha}. Another run claimed this version first; re-run this workflow to compute the next version.`);
+                if (tagSha !== targetSha) {
+                  throw new Error(`Tag ${TAG} already exists on ${tagSha}, not on this run's commit ${targetSha}. Another run claimed this version first; re-run this workflow to compute the next version.`);
                 }
               }
             }
@@ -377,8 +401,8 @@ jobs:
       - name: 📥 Check out the repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Use github.event.pull_request.head.sha when not merged, github.sha on push (the exact merged commit), and github.base_ref for a merged pull_request_target run
-          ref: ${{ inputs.is-merged == true && (github.event_name == 'push' && github.sha || github.base_ref) || inputs.pr-head-sha }}
+          # pinned-sha wins; otherwise github.event.pull_request.head.sha when not merged, github.sha on push (the exact merged commit), and github.base_ref for a merged pull_request_target run
+          ref: ${{ inputs.pinned-sha || (inputs.is-merged == true && (github.event_name == 'push' && github.sha || github.base_ref) || inputs.pr-head-sha) }}
           allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
       - name: 📝 Collect build metadata
@@ -456,7 +480,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.target.packageName }}-${{ steps.platform.outputs.shortHyphenPlatform }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target.packageName }}-${{ steps.platform.outputs.shortHyphenPlatform }},ignore-error=true
+          cache-to: ${{ inputs.export-cache && github.event_name != 'pull_request_target' && format('type=gha,mode=max,scope={0}-{1},ignore-error=true', matrix.target.packageName, steps.platform.outputs.shortHyphenPlatform) || '' }}
           provenance: false
           build-args: |
             APPLICATION_VERSION=${{ needs.calc-version.outputs.version }}
@@ -612,8 +636,8 @@ jobs:
       - name: 📥 Check out the repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Use github.event.pull_request.head.sha when not merged, github.sha on push (the exact merged commit), and github.base_ref for a merged pull_request_target run
-          ref: ${{ inputs.is-merged == true && (github.event_name == 'push' && github.sha || github.base_ref) || inputs.pr-head-sha }}
+          # pinned-sha wins; otherwise github.event.pull_request.head.sha when not merged, github.sha on push (the exact merged commit), and github.base_ref for a merged pull_request_target run
+          ref: ${{ inputs.pinned-sha || (inputs.is-merged == true && (github.event_name == 'push' && github.sha || github.base_ref) || inputs.pr-head-sha) }}
           allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
       - name: 📂 Check exists .node-version

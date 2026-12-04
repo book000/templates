@@ -398,9 +398,75 @@ async function testWaitEarlierRuns() {
   )
 }
 
+async function testPinnedSha() {
+  const pinned = 'a'.repeat(40)
+  const env = {
+    VERSION: '1.2.4',
+    TAG: 'v1.2.4',
+    CHANGELOG: 'Notes\nMore notes',
+    IS_MERGED: 'true',
+    CUSTOM_VERSION: '',
+    RUN_ATTEMPT: '1',
+    PINNED_SHA: pinned,
+  }
+  const pinnedVersion = await execute('select-version', {
+    CALCULATED_VERSION: '1.2.4-aaaaaaa',
+    CUSTOM_VERSION: '',
+    PINNED_SHA: pinned,
+  })
+  assert.equal(pinnedVersion.outputs.version, '1.2.4')
+  await assert.rejects(
+    execute('select-version', {
+      CALCULATED_VERSION: '1.2.4-bbbbbbb',
+      CUSTOM_VERSION: '',
+      PINNED_SHA: pinned,
+    }),
+    /unexpected suffix/
+  )
+  const published = await execute('tag-version', env)
+  assert.deepEqual(published.calls.map(([name]) => name), [
+    'listMatchingRefs',
+    'getRef',
+    'createRef',
+  ])
+  assert.equal(published.calls[2][1].sha, pinned)
+  assert.equal(published.calls[2][1].ref, 'refs/tags/v1.2.4')
+
+  const rerunEnv = { ...env, RUN_ATTEMPT: '2' }
+  const existing = await execute('tag-version', rerunEnv, {
+    exists: true,
+    existingObject: { type: 'commit', sha: pinned },
+  })
+  assert.deepEqual(existing.calls.map(([name]) => name), ['getRef'])
+  await assert.rejects(
+    execute('tag-version', rerunEnv, { exists: true }),
+    new Error(
+      `Tag ${env.TAG} already exists on ${'b'.repeat(40)}, not on this run's commit ${pinned}. Another run claimed this version first; re-run this workflow to compute the next version.`
+    )
+  )
+
+  const releasedAtPinned = await execute('tag-version', env, {
+    refs: [
+      { ref: 'refs/tags/v1.3.0', object: { type: 'commit', sha: pinned } },
+    ],
+  })
+  assert.equal(releasedAtPinned.outputs.skip, 'true')
+  const releasedAtEventSha = await execute('tag-version', env, {
+    refs: [
+      { ref: 'refs/tags/v1.3.0', object: { type: 'commit', sha: 'b'.repeat(40) } },
+    ],
+  })
+  assert.equal(
+    releasedAtEventSha.outputs.skip,
+    undefined,
+    'The guard compares tags with the pinned commit, not the event commit'
+  )
+}
+
 async function main() {
   await testSelectVersion()
   await testTagVersion()
+  await testPinnedSha()
   await testWaitEarlierRuns()
   console.log('Version compatibility checks passed')
 }
