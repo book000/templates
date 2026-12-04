@@ -40,7 +40,7 @@ on:
         type: string
         default: ubuntu-slim
       export-cache:
-        description: Export the build cache to the GitHub Actions cache. Set to false to never export it. Even when true, the export is skipped on pull_request_target runs that are not merged, because their token cannot write the cache.
+        description: Export the build cache to the GitHub Actions cache. Set to false to never export it. Even when true, the export is skipped on pull_request_target runs, because their cache token is read-only. Restoring the cache still works there.
         type: boolean
         default: true
     outputs:
@@ -367,7 +367,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.target.packageName }}-${{ steps.platform.outputs.shortHyphenPlatform }}
-          cache-to: ${{ inputs.export-cache && (github.event_name != 'pull_request_target' || inputs.is-merged) && format('type=gha,mode=max,scope={0}-{1},ignore-error=true', matrix.target.packageName, steps.platform.outputs.shortHyphenPlatform) || '' }}
+          cache-to: ${{ inputs.export-cache && github.event_name != 'pull_request_target' && format('type=gha,mode=max,scope={0}-{1},ignore-error=true', matrix.target.packageName, steps.platform.outputs.shortHyphenPlatform) || '' }}
           provenance: false
           build-args: |
             APPLICATION_VERSION=${{ needs.calc-version.outputs.version }}
