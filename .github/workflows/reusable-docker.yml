@@ -75,16 +75,20 @@ jobs:
     runs-on: ${{ inputs.light-runs-on }}
     permissions:
       contents: write # Required for creating tags
+      actions: read # Required for waiting for earlier push runs
     concurrency:
-      # Serialise version calculation and tag creation per repository for merged runs only.
+      # Merged pull_request_target runs share one group per repository.
+      # push runs are ordered by the "Wait for earlier runs" step, since a group would cancel all but one pending run.
       # Other runs get a unique group so they are never queued.
-      group: ${{ inputs.is-merged == true && format('{0}-docker-calc-version', github.repository) || format('{0}-docker-calc-version-{1}-{2}', github.repository, github.run_id, github.run_attempt) }}
+      group: ${{ inputs.is-merged == true && github.event_name != 'push' && format('{0}-docker-calc-version', github.repository) || format('{0}-docker-calc-version-{1}-{2}', github.repository, github.run_id, github.run_attempt) }}
       cancel-in-progress: false
 
     outputs:
       version: ${{ steps.tag-version.outputs.new_version }}
       tag: ${{ steps.tag-version.outputs.new_tag }}
       changelog: ${{ steps.tag-version.outputs.changelog }}
+      # "true" when another run already released this commit, so build and release are skipped
+      skip: ${{ steps.tag-version.outputs.skip }}
       # Matrix of platforms (architectures)
       platform-matrix: ${{ steps.platform-matrix.outputs.matrix }}
       # Whether merging into the latest tag is needed (required when there are multiple platforms)
@@ -95,11 +99,54 @@ jobs:
       need-upload: ${{ steps.need-upload.outputs.need-upload }}
 
     steps:
+      # Runs before checkout so that the tags fetched afterwards include those created by earlier runs
+      - name: ⏳ Wait for earlier runs
+        id: wait-earlier-runs
+        if: github.event_name == 'push' && inputs.is-merged == true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const intervalMs = 15 * 1000;
+            const deadline = Date.now() + 60 * 60 * 1000;
+            const settledRuns = new Set();
+            const { data: current } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: context.runId });
+            for (;;) {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                owner,
+                repo,
+                workflow_id: current.workflow_id,
+                event: 'push',
+                branch: current.head_branch,
+                per_page: 100,
+              });
+              const awaited = [];
+              for (const run of data.workflow_runs) {
+                if (run.run_number >= current.run_number || run.status === 'completed' || settledRuns.has(run.id)) continue;
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                  owner, repo, run_id: run.id, filter: 'latest', per_page: 100,
+                });
+                const calcJobs = jobs.filter((job) => job.name.endsWith('Calculate next version'));
+                if (calcJobs.length === 0 || calcJobs.some((job) => job.status !== 'completed')) {
+                  awaited.push(run.run_number);
+                } else {
+                  settledRuns.add(run.id);
+                }
+              }
+              if (awaited.length === 0) break;
+              if (Date.now() >= deadline) {
+                throw new Error(`Timed out after 60 minutes waiting for the "Calculate next version" job of run(s) ${awaited.join(', ')}`);
+              }
+              core.info(`Run #${current.run_number} is waiting for run(s) ${awaited.join(', ')}`);
+              await new Promise((resolve) => setTimeout(resolve, intervalMs));
+            }
+            core.info(`Run #${current.run_number} proceeds`);
+
       - name: 📥 Check out the repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Use github.event.pull_request.head.sha when not merged, and github.base_ref when merged
-          ref: ${{ inputs.is-merged == true && github.base_ref || inputs.pr-head-sha }}
+          # Use github.event.pull_request.head.sha when not merged, github.sha on push (the exact merged commit), and github.base_ref for a merged pull_request_target run
+          ref: ${{ inputs.is-merged == true && (github.event_name == 'push' && github.sha || github.base_ref) || inputs.pr-head-sha }}
           fetch-depth: 0
           allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
@@ -142,10 +189,13 @@ jobs:
             let version = process.env.CALCULATED_VERSION;
             const isPullRequest = context.ref.startsWith('refs/pull/') ||
               ['pull_request', 'pull_request_target', 'pull_request_review', 'pull_request_review_comment'].includes(context.eventName);
-            if (!process.env.CUSTOM_VERSION.trim() && isPullRequest) {
+            if (!process.env.CUSTOM_VERSION.trim() && (isPullRequest || context.eventName === 'push')) {
               const suffix = `-${context.sha.slice(0, 7)}`;
-              if (!version.endsWith(suffix)) throw new Error('Calculated preview version has an unexpected suffix');
-              version = version.slice(0, -suffix.length);
+              if (version.endsWith(suffix)) {
+                version = version.slice(0, -suffix.length);
+              } else if (isPullRequest) {
+                throw new Error('Calculated preview version has an unexpected suffix');
+              }
             }
             if (!version) throw new Error('Version calculation produced no version');
             core.setOutput('version', version);
@@ -167,15 +217,48 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           IS_MERGED: ${{ inputs.is-merged }}
+          CUSTOM_VERSION: ${{ inputs.version }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           VERSION: ${{ steps.release-notes.outputs.new_version }}
           TAG: ${{ steps.release-notes.outputs.new_tag }}
           CHANGELOG: ${{ steps.release-notes.outputs.changelog }}
         with:
           script: |
-            const { VERSION, TAG, CHANGELOG, IS_MERGED } = process.env;
+            const { VERSION, TAG, CHANGELOG, IS_MERGED, CUSTOM_VERSION, RUN_ATTEMPT } = process.env;
             if (!VERSION || !TAG) throw new Error('Version calculation produced no tag');
             if (IS_MERGED === 'true') {
               const { owner, repo } = context.repo;
+              // Returns the version tag that points at this run's commit, or an empty string
+              const findReleasedTag = async () => {
+                const refs = await github.paginate(github.rest.git.listMatchingRefs, { owner, repo, ref: 'tags/', per_page: 100 });
+                for (const ref of refs) {
+                  const name = ref.ref.replace(/^refs\/tags\//, '');
+                  if (!/^v?\d+\.\d+\.\d+/.test(name)) continue;
+                  let sha = ref.object.sha;
+                  if (ref.object.type === 'tag') {
+                    sha = (await github.rest.git.getTag({ owner, repo, tag_sha: sha })).data.object.sha;
+                  }
+                  if (sha === context.sha) return name;
+                }
+                return '';
+              };
+              const skipRelease = async (releasedTag) => {
+                core.info(`Commit ${context.sha} is already released as ${releasedTag}; skipping build and release`);
+                await core.summary.addRaw(`Skipped: commit \`${context.sha}\` was already released as \`${releasedTag}\` by another run.`).write();
+                core.setOutput('skip', 'true');
+                core.setOutput('new_version', '');
+                core.setOutput('new_tag', '');
+                core.setOutput('changelog', '');
+              };
+              // A custom version is an explicit request and a re-run continues its own earlier attempt, so neither is a duplicate
+              const checkDuplicate = !CUSTOM_VERSION.trim() && RUN_ATTEMPT === '1';
+              if (checkDuplicate) {
+                const releasedTag = await findReleasedTag();
+                if (releasedTag) {
+                  await skipRelease(releasedTag);
+                  return;
+                }
+              }
               let existing;
               try {
                 existing = await github.rest.git.getRef({ owner, repo, ref: `tags/${TAG}` });
@@ -183,7 +266,15 @@ jobs:
                 if (error.status !== 404) throw error;
               }
               if (!existing) {
-                await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${TAG}`, sha: context.sha });
+                try {
+                  await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${TAG}`, sha: context.sha });
+                } catch (error) {
+                  if (error.status !== 422 || !checkDuplicate) throw error;
+                  const releasedTag = await findReleasedTag();
+                  if (!releasedTag) throw error;
+                  await skipRelease(releasedTag);
+                  return;
+                }
               } else {
                 // The tag already exists: it must point at this run's commit (re-run).
                 // Otherwise another run claimed this version first, and reusing it would build and release the wrong commit.
@@ -241,6 +332,8 @@ jobs:
     # Use ubuntu-24.04-arm when matrix.platform is linux/arm64, ubuntu-latest otherwise
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     needs: calc-version
+    # Skipped when another run already released this commit; merge-latest, release and upload-package then skip too
+    if: needs.calc-version.outputs.skip != 'true'
 
     strategy:
       fail-fast: false
@@ -284,8 +377,8 @@ jobs:
       - name: 📥 Check out the repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Use github.event.pull_request.head.sha when not merged, and github.base_ref when merged
-          ref: ${{ inputs.is-merged == true && github.base_ref || inputs.pr-head-sha }}
+          # Use github.event.pull_request.head.sha when not merged, github.sha on push (the exact merged commit), and github.base_ref for a merged pull_request_target run
+          ref: ${{ inputs.is-merged == true && (github.event_name == 'push' && github.sha || github.base_ref) || inputs.pr-head-sha }}
           allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
       - name: 📝 Collect build metadata
@@ -402,9 +495,18 @@ jobs:
 
     steps:
       - name: Check build failure
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          CALC_RESULT: ${{ needs.calc-version.result }}
+          SKIP: ${{ needs.calc-version.outputs.skip }}
         run: |
-          echo "Build status: ${{ needs.build.result }}"
-          if [ "${{ needs.build.result }}" != "success" ]; then
+          echo "Build status: $BUILD_RESULT"
+          # build is skipped on purpose only when calc-version succeeded and reported a duplicate release
+          if [ "$BUILD_RESULT" = "skipped" ] && [ "$CALC_RESULT" = "success" ] && [ "$SKIP" = "true" ]; then
+            echo "Build skipped: this commit was already released by another run"
+            exit 0
+          fi
+          if [ "$BUILD_RESULT" != "success" ]; then
             echo "Build failed"
             exit 1
           fi
@@ -510,8 +612,8 @@ jobs:
       - name: 📥 Check out the repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Use github.event.pull_request.head.sha when not merged, and github.base_ref when merged
-          ref: ${{ inputs.is-merged == true && github.base_ref || inputs.pr-head-sha }}
+          # Use github.event.pull_request.head.sha when not merged, github.sha on push (the exact merged commit), and github.base_ref for a merged pull_request_target run
+          ref: ${{ inputs.is-merged == true && (github.event_name == 'push' && github.sha || github.base_ref) || inputs.pr-head-sha }}
           allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
 
       - name: 📂 Check exists .node-version

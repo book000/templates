@@ -137,6 +137,15 @@ mkdir -p .github/workflows ; wget -O .github/workflows/shellcheck-ci.yml https:/
 |  | `directory` | Target directory (git tracked files only) | `string` | `.` |
 |  | `severity` | Minimum severity of issues to report (error, warning, info, style) | `string` | `warning` |
 
+### Docker build on merge (`docker.yml`)
+
+`docker.yml` builds pull requests and, on every push to `main` or `master`, builds, pushes and releases. The merge-time build runs from the `push` trigger (not from the `closed` + merged `pull_request_target` run) because only a trusted run can write the GitHub Actions cache: `pull_request_target` runs get a read-only cache token. The cache scope is the same across events, so `pull_request_target` runs (including fork PRs approved through the `fork-pr-build` Environment) restore the cache that a `push` run wrote.
+
+- **One version per merge.** Each `push` run waits until the `Calculate next version` job of every earlier `push` run of the same workflow on the same branch has finished (it fails after 60 minutes), so tags are created in merge order even when several merges land at once. The caller job must grant `actions: read` (the template does).
+- **Migrating a caller.** Replace the caller file with the current `docker.yml`: remove `closed` from the `pull_request_target` types, add the `push` trigger, pass `is-merged: ${{ github.event_name == 'push' }}`, and keep the `permissions` of the `docker-ci` job. A caller that temporarily has both the old `closed` handling and the `push` trigger still releases once per merge: the run that finds a version tag on its commit skips build and release.
+- **Direct pushes.** A push to the default branch that is not a merge (for example a bot commit pushed with a PAT or an App token) is released like a merge. Put `[skip ci]` in its commit message to skip the run. A pull request title or body containing `[skip ci]` ends up in a squash-merge commit message and skips the release too.
+- **No cache write for `pull_request_target`.** Granting write access to `pull_request_target` runs reintroduces cache-poisoning risk and is not recommended.
+
 ## Dockerfile
 
 ### node-app-pnpm.Dockerfile
