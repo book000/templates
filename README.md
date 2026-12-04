@@ -56,6 +56,7 @@ mkdir -p .github/workflows ; wget -O .github/workflows/docker.yml https://raw.gi
 |  | `version` | Next custom version (Not included prefix) | `string` | `` |
 |  | `allow-unsafe-pr-checkout` | Allow checking out a fork pull request's head SHA from a pull_request_target-triggered workflow. Only set this to true after the caller workflow has gated it behind a manual review step (e.g. an Environment approval), since this defeats actions/checkout's default pwn-request protection. | `boolean` | `false` |
 |  | `light-runs-on` | Runner label for lightweight jobs (e.g. ubuntu-slim, ubuntu-latest) | `string` | `ubuntu-slim` |
+|  | `export-cache` | Export the build cache to the GitHub Actions cache. Set to false to never export it. Even when true, the export is skipped on pull_request_target runs, because their cache token is read-only. Restoring the cache still works there. | `boolean` | `true` |
 
 ### hadolint-ci.yml
 
