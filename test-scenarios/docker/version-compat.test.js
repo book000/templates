@@ -127,6 +127,41 @@ async function main() {
   }
   const dryRun = await execute('tag-version', { ...env, IS_MERGED: 'false' })
   assert.deepEqual(dryRun.calls, [])
+
+  const pinned = 'a'.repeat(40)
+  const pinnedEnv = { ...env, PINNED_SHA: pinned }
+  const pinnedVersion = await execute('select-version', {
+    CALCULATED_VERSION: '1.2.4-aaaaaaa',
+    CUSTOM_VERSION: '',
+    PINNED_SHA: pinned,
+  })
+  assert.equal(pinnedVersion.outputs.version, '1.2.4')
+  await assert.rejects(
+    execute('select-version', {
+      CALCULATED_VERSION: '1.2.4-bbbbbbb',
+      CUSTOM_VERSION: '',
+      PINNED_SHA: pinned,
+    }),
+    /unexpected suffix/
+  )
+  const pinnedPublished = await execute('tag-version', pinnedEnv)
+  assert.deepEqual(pinnedPublished.calls.map(([name]) => name), [
+    'getRef',
+    'createRef',
+  ])
+  assert.equal(pinnedPublished.calls[1][1].sha, pinned)
+  assert.equal(pinnedPublished.calls[1][1].ref, 'refs/tags/v1.2.4')
+  const pinnedExisting = await execute('tag-version', pinnedEnv, {
+    exists: true,
+    existingObject: { type: 'commit', sha: pinned },
+  })
+  assert.deepEqual(pinnedExisting.calls.map(([name]) => name), ['getRef'])
+  await assert.rejects(
+    execute('tag-version', pinnedEnv, { exists: true }),
+    new Error(
+      `Tag ${env.TAG} already exists on ${'b'.repeat(40)}, not on this run's commit ${pinned}. Another run claimed this version first; re-run this workflow to compute the next version.`
+    )
+  )
   console.log('Version compatibility checks passed')
 }
 
