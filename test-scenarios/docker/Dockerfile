@@ -1,4 +1,4 @@
-FROM alpine:3.24
+FROM alpine:3.25
 
 ARG APPLICATION_VERSION=unknown
 ARG GIT_REVISION=unknown
