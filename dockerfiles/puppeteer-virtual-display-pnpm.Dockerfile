@@ -2,8 +2,6 @@
 # - package.json has a "build" script that compiles TypeScript into dist/ (for example "tsc -p .")
 # - entrypoint.sh starts the compiled app with "node dist/main.js" (not "pnpm start"); it cannot "exec" if it cleans up Xvfb and x11vnc afterwards
 # - tsx, typescript and other build tools are devDependencies; they are not installed in the runner
-# - the app runs as the non-root "chrome" user (uid 1000) of the base image, so mounted paths such as /data must be writable by uid 1000
-# - application files are read-only for the runtime user; write only under mounted paths or /tmp
 FROM ghcr.io/pnpm/pnpm:12.26.0-alpine AS pnpm
 
 FROM zenika/alpine-chrome:with-puppeteer-xvfb AS base
@@ -62,9 +60,6 @@ ENV CONFIG_PATH=/data/config.json
 ENV CHROMIUM_PATH=/usr/bin/chromium-browser
 ENV LOG_DIR=/data/logs/
 ENV USER_DATA_BASE=/data/userdata
-
-# hadolint ignore=DL3066
-USER chrome
 
 ENTRYPOINT ["tini", "--"]
 CMD ["/app/entrypoint.sh"]
