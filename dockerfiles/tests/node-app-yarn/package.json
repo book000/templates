@@ -1,7 +1,8 @@
 {
   "name": "node-app-test",
   "scripts": {
-    "start": "tsx ./src/main.ts"
+    "start": "tsx ./src/main.ts",
+    "build": "tsc -p ."
   },
   "devDependencies": {
     "@types/node": "18.11.15",

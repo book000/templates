@@ -1,4 +1,4 @@
 #!/bin/sh
 set -e
 
-yarn start
+exec node dist/main.js

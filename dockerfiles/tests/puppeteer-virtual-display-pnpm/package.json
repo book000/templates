@@ -1,14 +1,15 @@
 {
   "name": "puppeteer-vdisplay-pnpm",
   "scripts": {
-    "start": "tsx ./src/main.ts"
+    "start": "tsx ./src/main.ts",
+    "build": "tsc -p ."
   },
   "dependencies": {
-    "puppeteer": "19.4.0",
-    "tsx": "4.1.3"
+    "puppeteer": "19.4.0"
   },
   "devDependencies": {
     "@types/node": "18.11.15",
+    "tsx": "4.1.3",
     "typescript": "4.9.4"
   },
   "packageManager": "pnpm@12.26.0"

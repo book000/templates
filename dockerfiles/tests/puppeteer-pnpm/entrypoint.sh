@@ -1,2 +1,2 @@
 #!/bin/sh
-pnpm start
+exec node dist/main.js
