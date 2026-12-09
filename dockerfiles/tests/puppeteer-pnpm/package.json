@@ -1,7 +1,8 @@
 {
   "name": "puppeteer-pnpm",
   "scripts": {
-    "start": "tsx ./src/main.ts"
+    "start": "tsx ./src/main.ts",
+    "build": "tsc -p ."
   },
   "dependencies": {
     "puppeteer": "19.4.0"
