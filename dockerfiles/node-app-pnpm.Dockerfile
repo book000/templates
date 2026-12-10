@@ -2,7 +2,6 @@
 # - package.json has a "build" script that compiles TypeScript into dist/ (for example "tsc -p .")
 # - entrypoint.sh starts the compiled app with "exec node dist/main.js" (not "pnpm start")
 # - tsx, typescript and other build tools are devDependencies; they are not installed in the runner
-# - the app runs as the non-root "node" user (uid 1000), so mounted paths such as /data must be writable by uid 1000
 FROM ghcr.io/pnpm/pnpm:12.26.0-alpine AS pnpm
 
 FROM node:26-alpine AS base
@@ -50,8 +49,5 @@ COPY --from=builder /app/dist ./dist
 COPY --chmod=755 entrypoint.sh ./
 
 ENV NODE_ENV=production
-
-# hadolint ignore=DL3066
-USER node
 
 ENTRYPOINT [ "/app/entrypoint.sh" ]
