@@ -1,7 +1,8 @@
 {
   "name": "node-ncc-app-test",
   "scripts": {
-    "start": "tsx ./src/main.ts",
+    "dev": "tsx watch ./src/main.ts",
+    "start": "node output/index.js",
     "package": "run-s clean compile packing",
     "packing": "ncc build ./dist/main.js -o output/",
     "compile": "tsc -p .",

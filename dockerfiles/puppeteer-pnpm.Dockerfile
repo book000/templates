@@ -1,6 +1,10 @@
 # Requirements on the consuming project:
-# - package.json has a "build" script that compiles TypeScript into dist/ (for example "tsc -p .")
-# - entrypoint.sh starts the compiled app with "exec node dist/main.js" (not "pnpm start")
+# - package.json has a "build" script that only compiles TypeScript into dist/ (for example "tsc -p ."); the Dockerfile runs it in the builder stage
+# - package.json has a "start" script that only runs the already-built output (for example "node dist/main.js"); it must not need a devDependency
+# - package.json has a "dev" script as the only place that runs TypeScript directly (for example "tsx watch ./src/main.ts")
+# - no "prestart" script that builds: building stays an explicit step, so a stale or missing dist/ fails loudly
+# - entrypoint.sh starts the compiled app with "exec node dist/main.js", not "pnpm start", so no package manager sits between PID 1 and the app and signals propagate
+# - the compiled path in "start" and entrypoint.sh must match what tsconfig emits: without "rootDir", tsc keeps the common root of all inputs, so when every input is under src/, src/main.ts becomes dist/main.js; with "rootDir": ".", it becomes dist/src/main.js
 # - tsx, typescript and other build tools are devDependencies; they are not installed in the runner
 FROM ghcr.io/pnpm/pnpm:12.26.0-alpine AS pnpm
 
