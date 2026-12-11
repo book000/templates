@@ -1,8 +1,9 @@
 {
   "name": "node-app-pnpm-test",
   "scripts": {
-    "start": "tsx ./src/main.ts",
-    "build": "tsc -p ."
+    "dev": "tsx watch ./src/main.ts",
+    "build": "tsc -p .",
+    "start": "node dist/main.js"
   },
   "devDependencies": {
     "@types/node": "18.11.15",

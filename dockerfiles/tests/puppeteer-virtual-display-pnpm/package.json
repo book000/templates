@@ -1,8 +1,9 @@
 {
   "name": "puppeteer-vdisplay-pnpm",
   "scripts": {
-    "start": "tsx ./src/main.ts",
-    "build": "tsc -p ."
+    "dev": "tsx watch ./src/main.ts",
+    "build": "tsc -p .",
+    "start": "node dist/main.js"
   },
   "dependencies": {
     "puppeteer": "19.4.0"
