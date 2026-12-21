@@ -22,4 +22,4 @@ jobs:
 
       # The profile and rules come from .github/jactionlint.yaml. The action pin also pins the jactionlint version.
       - name: Run jactionlint
-        uses: jdx/jactionlint@89e2bcc95c89e7d4509061a19636c436f808a726 # v3.0.0
+        uses: jdx/arbitre@89e2bcc95c89e7d4509061a19636c436f808a726 # v3.0.0
