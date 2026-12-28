@@ -36,6 +36,20 @@
       "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver{{/if}}"
     },
     {
+      "description": "ghcr.io provides no release timestamps, so the pnpm image tag stays pending forever under stabilityDays. Track it through the npm pnpm release instead",
+      "fileMatch": [
+        "(^|/)Dockerfile$",
+        "(^|/)Dockerfile\\.[^/]*$",
+        "(^|/)[^/]+\\.Dockerfile$"
+      ],
+      "matchStrings": [
+        "FROM (?:--platform=\\S+[ \\t]+)?ghcr\\.io/pnpm/pnpm:(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)(?:-[a-z0-9.]+)?(?:\\s|$)"
+      ],
+      "depNameTemplate": "pnpm",
+      "datasourceTemplate": "npm",
+      "versioningTemplate": "semver"
+    },
+    {
       "description": "Detect the pnpm version that a devcontainer installs with npm so that it is updated together with packageManager and the pnpm image tag",
       "fileMatch": ["(^|/)devcontainer\\.json$"],
       "matchStrings": [
@@ -63,6 +77,12 @@
     },
     {
       "matchPackageNames": ["node"],
+      "matchManagers": ["dockerfile"],
+      "enabled": false
+    },
+    {
+      "description": "The pnpm image tag is updated by the regex manager above (npm datasource)",
+      "matchPackageNames": ["ghcr.io/pnpm/pnpm"],
       "matchManagers": ["dockerfile"],
       "enabled": false
     },
