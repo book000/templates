@@ -6,7 +6,7 @@
 # - entrypoint.sh starts the compiled app with "exec node dist/main.js", not "pnpm start", so no package manager sits between PID 1 and the app and signals propagate
 # - the compiled path in "start" and entrypoint.sh must match what tsconfig emits: without "rootDir", tsc keeps the common root of all inputs, so when every input is under src/, src/main.ts becomes dist/main.js; with "rootDir": ".", it becomes dist/src/main.js
 # - tsx, typescript and other build tools are devDependencies; they are not installed in the runner
-FROM ghcr.io/pnpm/pnpm:12.26.0-alpine AS pnpm
+FROM ghcr.io/pnpm/pnpm:12.31.0-alpine AS pnpm
 
 FROM node:26-alpine AS base
 

@@ -6,7 +6,7 @@
 # - entrypoint.sh starts the compiled app with "node dist/main.js" (not "pnpm start"); it cannot "exec" if it cleans up Xvfb and x11vnc afterwards
 # - the compiled path in "start" and entrypoint.sh must match what tsconfig emits: without "rootDir", tsc keeps the common root of all inputs, so when every input is under src/, src/main.ts becomes dist/main.js; with "rootDir": ".", it becomes dist/src/main.js
 # - tsx, typescript and other build tools are devDependencies; they are not installed in the runner
-FROM ghcr.io/pnpm/pnpm:12.26.0-alpine AS pnpm
+FROM ghcr.io/pnpm/pnpm:12.31.0-alpine AS pnpm
 
 FROM zenika/alpine-chrome:with-puppeteer-xvfb AS base
 
